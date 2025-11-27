@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { mockVerifySignature, mockEnrichment, mockDispatch } from "./utils";
+import { verifySignature, enrichIp, dispatch } from "./utils";
 
 interface Env {
     DB: D1Database;
@@ -11,13 +11,23 @@ const app = new Hono<{ Bindings: Env }>();
 
 // 1. Ingestion Layer
 app.post("/", async (c) => {
-    const isValid = await mockVerifySignature(c.req.raw);
+    const userId = c.req.header("X-User-ID");
+    if (!userId) {
+        return c.text("Missing X-User-ID header", 400);
+    }
+
+    const user = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first<any>();
+
+    if (!user) {
+        return c.text("User not found", 404);
+    }
+
+    const isValid = await verifySignature(c.req.raw, user.secret_key);
     if (!isValid) {
         return c.text("Invalid Signature", 401);
     }
 
     const body = await c.req.json();
-    const userId = c.req.header("X-User-ID") || "user_123"; // Mock user ID extraction
 
     const message = {
         user_id: userId,
@@ -59,7 +69,7 @@ export default {
 
                     if (!enrichment) {
                         console.log(`[Enrichment] Cache miss for ${payload.ip}, fetching...`);
-                        enrichment = await mockEnrichment(payload.ip);
+                        enrichment = await enrichIp(payload.ip);
                         await env.KV_CACHE.put(`ip:${payload.ip}`, JSON.stringify(enrichment), { expirationTtl: 86400 });
                     } else {
                         console.log(`[Enrichment] Cache hit for ${payload.ip}`);
@@ -69,7 +79,7 @@ export default {
                 }
 
                 // C. Dispatch
-                await mockDispatch(user.destination_url, payload);
+                await dispatch(user.destination_url, payload);
 
                 // D. Log Success
                 await env.DB.prepare("INSERT INTO logs (user_id, status, details) VALUES (?, ?, ?)")
