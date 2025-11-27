@@ -1,0 +1,27 @@
+name = "webhook-app-prototype"
+main = "src/index.ts"
+compatibility_date = "2024-05-29"
+
+# D1 Database for User Config
+[[d1_databases]]
+binding = "DB"
+database_name = "webhook-db"
+database_id = "xxxx-xxxx-xxxx-xxxx" # Local dev doesn't need real ID
+
+# KV Namespace for Caching
+[[kv_namespaces]]
+binding = "KV_CACHE"
+id = "xxxx-xxxx-xxxx-xxxx" # Local dev doesn't need real ID
+
+# Queue for Buffering
+[[queues.producers]]
+queue = "webhook-buffer"
+binding = "QUEUE"
+
+[[queues.consumers]]
+queue = "webhook-buffer"
+max_batch_size = 10
+max_batch_timeout = 5
+
+[observability]
+enabled = true

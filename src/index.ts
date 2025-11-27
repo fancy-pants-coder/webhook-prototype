@@ -1,0 +1,96 @@
+import { Hono } from "hono";
+import { mockVerifySignature, mockEnrichment, mockDispatch } from "./utils";
+
+interface Env {
+    DB: D1Database;
+    KV_CACHE: KVNamespace;
+    QUEUE: Queue;
+}
+
+const app = new Hono<{ Bindings: Env }>();
+
+// 1. Ingestion Layer
+app.post("/", async (c) => {
+    const isValid = await mockVerifySignature(c.req.raw);
+    if (!isValid) {
+        return c.text("Invalid Signature", 401);
+    }
+
+    const body = await c.req.json();
+    const userId = c.req.header("X-User-ID") || "user_123"; // Mock user ID extraction
+
+    const message = {
+        user_id: userId,
+        payload: body,
+        timestamp: Date.now(),
+        trace_id: crypto.randomUUID(),
+    };
+
+    // Push to Queue
+    await c.env.QUEUE.send(message);
+
+    return c.text("Accepted", 200);
+});
+
+export default {
+    fetch: app.fetch,
+
+    // 2. Processing Layer (Queue Consumer)
+    async queue(batch: MessageBatch<any>, env: Env): Promise<void> {
+        for (const message of batch.messages) {
+            const { user_id, payload, trace_id } = message.body;
+            console.log(`[Queue] Processing message ${message.id} for user ${user_id}`);
+
+            try {
+                // A. Load User Config
+                // Check KV first (TODO: Implement KV config caching if needed, for now direct D1 is fine for prototype)
+                // For prototype, we'll just query D1 directly as it's fast enough locally
+                const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user_id).first<any>();
+
+                if (!user) {
+                    console.error(`User ${user_id} not found`);
+                    continue;
+                }
+
+                // B. Enrichment
+                if (user.enrich_ip && payload.ip) {
+                    // Check Cache
+                    let enrichment = await env.KV_CACHE.get(`ip:${payload.ip}`, "json");
+
+                    if (!enrichment) {
+                        console.log(`[Enrichment] Cache miss for ${payload.ip}, fetching...`);
+                        enrichment = await mockEnrichment(payload.ip);
+                        await env.KV_CACHE.put(`ip:${payload.ip}`, JSON.stringify(enrichment), { expirationTtl: 86400 });
+                    } else {
+                        console.log(`[Enrichment] Cache hit for ${payload.ip}`);
+                    }
+
+                    payload.enrichment = enrichment;
+                }
+
+                // C. Dispatch
+                await mockDispatch(user.destination_url, payload);
+
+                // D. Log Success
+                await env.DB.prepare("INSERT INTO logs (user_id, status, details) VALUES (?, ?, ?)")
+                    .bind(user_id, "success", `Dispatched trace ${trace_id}`)
+                    .run();
+
+                // Acknowledge message (implicit success)
+                message.ack();
+
+            } catch (err: any) {
+                console.error(`[Error] Failed to process message: ${err.message}`);
+
+                // Log Failure
+                await env.DB.prepare("INSERT INTO logs (user_id, status, details) VALUES (?, ?, ?)")
+                    .bind(user_id, "error", err.message)
+                    .run();
+
+                // Retry logic is handled by the Queue system (throwing error triggers retry)
+                // For this prototype, we'll just log and retry
+                message.retry();
+            }
+        }
+    },
+};
