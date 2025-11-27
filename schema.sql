@@ -4,6 +4,7 @@ DROP TABLE IF EXISTS logs;
 CREATE TABLE users (
     id TEXT PRIMARY KEY,
     api_key TEXT NOT NULL,
+    secret_key TEXT NOT NULL,
     destination_url TEXT NOT NULL,
     enrich_ip BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
